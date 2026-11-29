@@ -16,10 +16,20 @@ package health
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +40,262 @@ import (
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
+
+type tlsTestArtifacts struct {
+	caPEM  []byte
+	server *httptest.Server
+	addr   string
+}
+
+// newSelfSignedTLSServer starts an HTTPS test server backed by a self-signed
+// CA. The leaf certificate is valid for 127.0.0.1 and for the DNS name
+// "health.example.com", so tests can exercise both IP verification and SNI.
+func newSelfSignedTLSServer(t *testing.T, handler http.Handler) *tlsTestArtifacts {
+	t.Helper()
+
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "frp-health-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+
+	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "health.example.com"},
+		DNSNames:     []string{"health.example.com"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCert, &serverKey.PublicKey, caKey)
+	require.NoError(t, err)
+	leafCert, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{leafDER, caDER},
+			PrivateKey:  serverKey,
+			Leaf:        leafCert,
+		}},
+	}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	return &tlsTestArtifacts{
+		caPEM:  pemEncodeCertificate(caCert),
+		server: server,
+		addr:   strings.TrimPrefix(server.URL, "https://"),
+	}
+}
+
+func pemEncodeCertificate(cert *x509.Certificate) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+func writeCAFile(t *testing.T, caPEM []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(path, caPEM, 0o600))
+	return path
+}
+
+func TestMonitorHTTPSCheckTLSVerification(t *testing.T) {
+	backend := newSelfSignedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	t.Run("custom CA verifies the self-signed server", func(t *testing.T) {
+		monitor := NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:      "https",
+				Path:      "/health",
+				TLSCaFile: writeCAFile(t, backend.caPEM),
+			},
+			backend.addr,
+			nil,
+			nil,
+		)
+		require.NoError(t, monitor.doCheck(context.Background()))
+	})
+
+	t.Run("untrusted CA reports a certificate verification failure", func(t *testing.T) {
+		otherBackend := newSelfSignedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+		monitor := NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:      "https",
+				Path:      "/health",
+				TLSCaFile: writeCAFile(t, otherBackend.caPEM),
+			},
+			backend.addr,
+			nil,
+			nil,
+		)
+		err := monitor.doCheck(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "certificate")
+	})
+
+	t.Run("skip cert verify bypasses the untrusted CA", func(t *testing.T) {
+		monitor := NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:              "https",
+				Path:              "/health",
+				TLSSkipCertVerify: true,
+			},
+			backend.addr,
+			nil,
+			nil,
+		)
+		require.NoError(t, monitor.doCheck(context.Background()))
+	})
+
+	t.Run("SNI server name is used for certificate verification", func(t *testing.T) {
+		monitor := NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:          "https",
+				Path:          "/health",
+				TLSCaFile:     writeCAFile(t, backend.caPEM),
+				TLSServerName: "health.example.com",
+			},
+			backend.addr,
+			nil,
+			nil,
+		)
+		require.NoError(t, monitor.doCheck(context.Background()))
+
+		monitor = NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:          "https",
+				Path:          "/health",
+				TLSCaFile:     writeCAFile(t, backend.caPEM),
+				TLSServerName: "wrong.example.com",
+			},
+			backend.addr,
+			nil,
+			nil,
+		)
+		err := monitor.doCheck(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "server name does not match certificate")
+	})
+
+	t.Run("plaintext backend is reported as a TLS handshake failure", func(t *testing.T) {
+		plaintext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(plaintext.Close)
+
+		monitor := NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:              "https",
+				Path:              "/health",
+				TLSSkipCertVerify: true,
+			},
+			strings.TrimPrefix(plaintext.URL, "http://"),
+			nil,
+			nil,
+		)
+		err := monitor.doCheck(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "TLS handshake failed")
+	})
+
+	t.Run("missing CA file is treated as a configuration error", func(t *testing.T) {
+		monitor := NewMonitor(
+			context.Background(),
+			v1.HealthCheckConfig{
+				Type:      "https",
+				Path:      "/health",
+				TLSCaFile: filepath.Join(t.TempDir(), "missing.pem"),
+			},
+			backend.addr,
+			nil,
+			nil,
+		)
+		err := monitor.doCheck(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "misconfigured")
+	})
+}
+
+func TestMonitorHTTPSWorkerRecoversAfterTLSFailure(t *testing.T) {
+	var healthy atomic.Bool
+	healthy.Store(true)
+	backend := newSelfSignedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !healthy.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	normalCallbacks := make(chan workerStatus, 2)
+	failedCallbacks := make(chan workerStatus, 2)
+	var monitor *Monitor
+	monitor = NewMonitor(
+		context.Background(),
+		v1.HealthCheckConfig{
+			Type:           "https",
+			Path:           "/health",
+			TLSCaFile:      writeCAFile(t, backend.caPEM),
+			TimeoutSeconds: 1,
+			MaxFailed:      2,
+		},
+		backend.addr,
+		func() {
+			normalCallbacks <- workerStatus{failedTimes: monitor.failedTimes, statusOK: monitor.statusOK}
+		},
+		func() {
+			failedCallbacks <- workerStatus{failedTimes: monitor.failedTimes, statusOK: monitor.statusOK}
+		},
+	)
+	intervals := observeWorkerIntervals(monitor)
+	t.Cleanup(func() { stopMonitorWorker(t, monitor) })
+
+	awaitStatus := func(ch <-chan workerStatus, want workerStatus, message string) {
+		t.Helper()
+		select {
+		case got := <-ch:
+			require.Equal(t, want, got)
+		case <-time.After(2 * time.Second):
+			t.Fatal(message)
+		}
+	}
+
+	monitor.Start()
+	awaitStatus(normalCallbacks, workerStatus{failedTimes: 0, statusOK: true}, "HTTPS worker did not report the initial success")
+
+	healthy.Store(false)
+	awaitWorkerInterval(t, intervals, workerStatus{statusOK: true}) <- time.Now()
+	awaitWorkerInterval(t, intervals, workerStatus{failedTimes: 1, statusOK: true}) <- time.Now()
+	awaitStatus(failedCallbacks, workerStatus{failedTimes: 2, statusOK: false}, "HTTPS worker did not remove the proxy after MaxFailed")
+
+	healthy.Store(true)
+	awaitWorkerInterval(t, intervals, workerStatus{failedTimes: 2}) <- time.Now()
+	awaitStatus(normalCallbacks, workerStatus{failedTimes: 0, statusOK: true}, "HTTPS worker did not restore the proxy after recovery")
+}
 
 type tcpHealthBackend struct {
 	listener net.Listener
@@ -137,6 +403,34 @@ func TestMonitorConsecutiveFailureWindows(t *testing.T) {
 						monitor.addr = "127.0.0.1:0"
 					}
 				}
+			},
+		},
+		{
+			name: "HTTPS",
+			setup: func(t *testing.T, normalFn, failedFn func()) (*Monitor, func(bool)) {
+				var healthy atomic.Bool
+				healthy.Store(true)
+				tlsBackend := newSelfSignedTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if !healthy.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+				}))
+
+				monitor := NewMonitor(
+					context.Background(),
+					v1.HealthCheckConfig{
+						Type:            "https",
+						Path:            "/health",
+						TLSCaFile:       writeCAFile(t, tlsBackend.caPEM),
+						TimeoutSeconds:  1,
+						IntervalSeconds: 1,
+						MaxFailed:       3,
+					},
+					tlsBackend.addr,
+					normalFn,
+					failedFn,
+				)
+				return monitor, healthy.Store
 			},
 		},
 	}

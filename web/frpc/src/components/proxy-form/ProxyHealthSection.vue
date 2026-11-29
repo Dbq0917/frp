@@ -2,7 +2,7 @@
   <ConfigSection title="Health Check" collapsible :readonly="readonly" :has-value="!!form.healthCheckType">
     <div class="field-row two-col">
       <ConfigField label="Type" type="select" v-model="form.healthCheckType"
-        :options="[{ label: 'Disabled', value: '' }, { label: 'TCP', value: 'tcp' }, { label: 'HTTP', value: 'http' }]" :readonly="readonly" />
+        :options="[{ label: 'Disabled', value: '' }, { label: 'TCP', value: 'tcp' }, { label: 'HTTP', value: 'http' }, { label: 'HTTPS', value: 'https' }]" :readonly="readonly" />
       <div></div>
     </div>
     <template v-if="form.healthCheckType">
@@ -11,9 +11,14 @@
         <ConfigField label="Max Failed" type="number" v-model="form.healthCheckMaxFailed" :min="1" :readonly="readonly" />
         <ConfigField label="Interval (s)" type="number" v-model="form.healthCheckIntervalSeconds" :min="1" :readonly="readonly" />
       </div>
-      <template v-if="form.healthCheckType === 'http'">
+      <template v-if="form.healthCheckType === 'http' || form.healthCheckType === 'https'">
         <ConfigField label="Path" type="text" v-model="form.healthCheckPath" prop="healthCheckPath" placeholder="/health" :readonly="readonly" />
         <ConfigField label="HTTP Headers" type="kv" v-model="healthCheckHeaders" key-placeholder="Header" value-placeholder="Value" :readonly="readonly" />
+      </template>
+      <template v-if="form.healthCheckType === 'https'">
+        <ConfigField label="TLS Server Name (SNI)" type="text" v-model="form.healthCheckTLSServerName" placeholder="health.example.com" :readonly="readonly" />
+        <ConfigField label="TLS CA File" type="text" v-model="form.healthCheckTLSCaFile" placeholder="/etc/frp/ca.pem" :readonly="readonly" />
+        <ConfigField label="TLS Skip Cert Verify" type="switch" v-model="form.healthCheckTLSSkipCertVerify" :readonly="readonly" />
       </template>
     </template>
   </ConfigSection>

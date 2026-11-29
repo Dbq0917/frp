@@ -80,6 +80,17 @@ export function formToStoreProxy(form: ProxyFormData): ProxyDefinition {
     if (form.healthCheckHTTPHeaders.length > 0) {
       block.healthCheck.httpHeaders = form.healthCheckHTTPHeaders
     }
+    if (form.healthCheckType === 'https') {
+      if (form.healthCheckTLSServerName) {
+        block.healthCheck.tlsServerName = form.healthCheckTLSServerName
+      }
+      if (form.healthCheckTLSCaFile) {
+        block.healthCheck.tlsCaFile = form.healthCheckTLSCaFile
+      }
+      if (form.healthCheckTLSSkipCertVerify) {
+        block.healthCheck.tlsSkipCertVerify = true
+      }
+    }
   }
 
   // Metadata
@@ -365,6 +376,9 @@ export function storeProxyToForm(config: ProxyDefinition): ProxyFormData {
     form.healthCheckIntervalSeconds = c.healthCheck.intervalSeconds
     form.healthCheckPath = c.healthCheck.path || ''
     form.healthCheckHTTPHeaders = c.healthCheck.httpHeaders || []
+    form.healthCheckTLSServerName = c.healthCheck.tlsServerName || ''
+    form.healthCheckTLSCaFile = c.healthCheck.tlsCaFile || ''
+    form.healthCheckTLSSkipCertVerify = c.healthCheck.tlsSkipCertVerify || false
   }
 
   // Metadata

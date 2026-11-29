@@ -123,7 +123,10 @@ type HealthCheckConf struct {
 	// If the type is "http", a GET request will be made to the endpoint
 	// specified by HealthCheckURL. If the response is not a 200, the health
 	// check fails.
-	HealthCheckType string `ini:"health_check_type" json:"health_check_type"` // tcp | http
+	//
+	// If the type is "https", a GET request over TLS will be made the same
+	// way as the "http" type.
+	HealthCheckType string `ini:"health_check_type" json:"health_check_type"` // tcp | http | https
 	// HealthCheckTimeoutS specifies the number of seconds to wait for a health
 	// check attempt to connect. If the timeout is reached, this counts as a
 	// health check failure. By default, this value is 3.
@@ -135,11 +138,20 @@ type HealthCheckConf struct {
 	// checks. By default, this value is 10.
 	HealthCheckIntervalS int `ini:"health_check_interval_s" json:"health_check_interval_s"`
 	// HealthCheckURL specifies the address to send health checks to if the
-	// health check type is "http".
+	// health check type is "http" or "https".
 	HealthCheckURL string `ini:"health_check_url" json:"health_check_url"`
 	// HealthCheckAddr specifies the address to connect to if the health check
 	// type is "tcp".
 	HealthCheckAddr string `ini:"-"`
+	// HealthCheckTLSServerName specifies the SNI and the server name used to
+	// verify the certificate if the health check type is "https".
+	HealthCheckTLSServerName string `ini:"health_check_tls_server_name" json:"health_check_tls_server_name"`
+	// HealthCheckTLSCaFile specifies the CA certificate file used to verify
+	// the server certificate if the health check type is "https".
+	HealthCheckTLSCaFile string `ini:"health_check_tls_ca_file" json:"health_check_tls_ca_file"`
+	// HealthCheckTLSSkipCertVerify disables verification of the server
+	// certificate if the health check type is "https".
+	HealthCheckTLSSkipCertVerify bool `ini:"health_check_tls_skip_cert_verify" json:"health_check_tls_skip_cert_verify"`
 }
 
 // BaseProxyConf provides configuration info that is common to all types.

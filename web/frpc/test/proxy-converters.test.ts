@@ -93,4 +93,53 @@ describe('proxy converters', () => {
 
     expect(formToStoreVisitor(form).sudp).toEqual({ bindPort: 6000 })
   })
+
+  it('serializes and restores https health check TLS options', () => {
+    const form = createDefaultProxyForm()
+    Object.assign(form, {
+      name: 'secure',
+      type: 'tcp',
+      localPort: 8443,
+      healthCheckType: 'https',
+      healthCheckPath: '/health',
+      healthCheckTLSServerName: 'health.example.com',
+      healthCheckTLSCaFile: '/etc/frp/ca.pem',
+      healthCheckTLSSkipCertVerify: true,
+    })
+
+    const stored = formToStoreProxy(form)
+    expect(stored.tcp.healthCheck).toEqual({
+      type: 'https',
+      path: '/health',
+      tlsServerName: 'health.example.com',
+      tlsCaFile: '/etc/frp/ca.pem',
+      tlsSkipCertVerify: true,
+    })
+
+    const restored = storeProxyToForm(stored)
+    expect(restored).toMatchObject({
+      healthCheckType: 'https',
+      healthCheckPath: '/health',
+      healthCheckTLSServerName: 'health.example.com',
+      healthCheckTLSCaFile: '/etc/frp/ca.pem',
+      healthCheckTLSSkipCertVerify: true,
+    })
+  })
+
+  it('omits TLS options for plain http health checks', () => {
+    const form = createDefaultProxyForm()
+    Object.assign(form, {
+      name: 'plain',
+      type: 'tcp',
+      localPort: 8080,
+      healthCheckType: 'http',
+      healthCheckPath: '/health',
+      healthCheckTLSServerName: 'ignored.example.com',
+    })
+
+    expect(formToStoreProxy(form).tcp.healthCheck).toEqual({
+      type: 'http',
+      path: '/health',
+    })
+  })
 })

@@ -203,6 +203,9 @@ func Convert_ProxyConf_To_v1_Base(conf ProxyConf) *v1.ProxyBaseConfig {
 	out.HealthCheck.MaxFailed = base.HealthCheckMaxFailed
 	out.HealthCheck.IntervalSeconds = base.HealthCheckIntervalS
 	out.HealthCheck.Path = base.HealthCheckURL
+	out.HealthCheck.TLSServerName = base.HealthCheckTLSServerName
+	out.HealthCheck.TLSCaFile = base.HealthCheckTLSCaFile
+	out.HealthCheck.TLSSkipCertVerify = base.HealthCheckTLSSkipCertVerify
 
 	out.LocalIP = base.LocalIP
 	out.LocalPort = base.LocalPort

@@ -71,7 +71,7 @@ type ProxyBackend struct {
 // balancing purposes to detect and remove proxies to failing services.
 type HealthCheckConfig struct {
 	// Type specifies what protocol to use for health checking.
-	// Valid values include "tcp", "http", and "". If this value is "", health
+	// Valid values include "tcp", "http", "https", and "". If this value is "", health
 	// checking will not be performed.
 	//
 	// If the type is "tcp", a connection will be attempted to the target
@@ -80,7 +80,11 @@ type HealthCheckConfig struct {
 	// If the type is "http", a GET request will be made to the endpoint
 	// specified by HealthCheckURL. If the response is not a 200, the health
 	// check fails.
-	Type string `json:"type"` // tcp | http
+	//
+	// If the type is "https", a GET request over TLS will be made the same
+	// way as the "http" type. The TLS fields below control certificate
+	// verification and SNI for the connection.
+	Type string `json:"type"` // tcp | http | https
 	// TimeoutSeconds specifies the number of seconds to wait for a health
 	// check attempt to connect. If the timeout is reached, this counts as a
 	// health check failure. By default, this value is 3.
@@ -92,11 +96,23 @@ type HealthCheckConfig struct {
 	// checks. By default, this value is 10.
 	IntervalSeconds int `json:"intervalSeconds"`
 	// Path specifies the path to send health checks to if the
-	// health check type is "http".
+	// health check type is "http" or "https".
 	Path string `json:"path,omitempty"`
 	// HTTPHeaders specifies the headers to send with the health request, if
-	// the health check type is "http".
+	// the health check type is "http" or "https".
 	HTTPHeaders []HTTPHeader `json:"httpHeaders,omitempty"`
+	// TLSServerName specifies the SNI and the server name used to verify the
+	// certificate when the health check type is "https". If empty, the host
+	// part of the health check address is used.
+	TLSServerName string `json:"tlsServerName,omitempty"`
+	// TLSCaFile specifies the CA certificate file used to verify the server
+	// certificate when the health check type is "https". If empty together
+	// with TLSSkipCertVerify, the certificate is verified against the system
+	// CA pool.
+	TLSCaFile string `json:"tlsCaFile,omitempty"`
+	// TLSSkipCertVerify disables verification of the server certificate when
+	// the health check type is "https". By default, this value is false.
+	TLSSkipCertVerify bool `json:"tlsSkipCertVerify,omitempty"`
 }
 
 func (c HealthCheckConfig) Clone() HealthCheckConfig {

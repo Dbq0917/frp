@@ -107,8 +107,8 @@ const rules: FormRules = {
   healthCheckPath: [
     {
       validator: (_rule, value, callback) => {
-        if (form.value.healthCheckType === 'http' && !value) {
-          callback(new Error('Path is required for HTTP health check'))
+        if ((form.value.healthCheckType === 'http' || form.value.healthCheckType === 'https') && !value) {
+          callback(new Error('Path is required for HTTP/HTTPS health check'))
         } else {
           callback()
         }

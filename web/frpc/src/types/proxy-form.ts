@@ -30,6 +30,9 @@ export interface ProxyFormData {
   healthCheckIntervalSeconds: number | undefined
   healthCheckPath: string
   healthCheckHTTPHeaders: Array<{ name: string; value: string }>
+  healthCheckTLSServerName: string
+  healthCheckTLSCaFile: string
+  healthCheckTLSSkipCertVerify: boolean
 
   // Metadata & Annotations
   metadatas: Array<{ key: string; value: string }>
@@ -119,6 +122,9 @@ export function createDefaultProxyForm(): ProxyFormData {
     healthCheckIntervalSeconds: undefined,
     healthCheckPath: '',
     healthCheckHTTPHeaders: [],
+    healthCheckTLSServerName: '',
+    healthCheckTLSCaFile: '',
+    healthCheckTLSSkipCertVerify: false,
 
     metadatas: [],
     annotations: [],

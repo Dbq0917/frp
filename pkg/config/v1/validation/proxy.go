@@ -17,6 +17,7 @@ package validation
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -45,13 +46,18 @@ func validateProxyBaseConfigForClient(c *v1.ProxyBaseConfig) error {
 		}
 	}
 
-	if !slices.Contains([]string{"", "tcp", "http"}, c.HealthCheck.Type) {
+	if !slices.Contains([]string{"", "tcp", "http", "https"}, c.HealthCheck.Type) {
 		return fmt.Errorf("not support health check type: %s", c.HealthCheck.Type)
 	}
 	if c.HealthCheck.Type != "" {
-		if c.HealthCheck.Type == "http" &&
+		if slices.Contains([]string{"http", "https"}, c.HealthCheck.Type) &&
 			c.HealthCheck.Path == "" {
 			return fmt.Errorf("health check path should not be empty")
+		}
+		if c.HealthCheck.Type == "https" && c.HealthCheck.TLSCaFile != "" {
+			if _, err := os.ReadFile(c.HealthCheck.TLSCaFile); err != nil {
+				return fmt.Errorf("health check tlsCaFile is invalid: %v", err)
+			}
 		}
 	}
 

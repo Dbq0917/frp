@@ -221,7 +221,7 @@ remotePort = 6001
 loadBalancer.group = "test_group"
 # group should have same group key
 loadBalancer.groupKey = "123456"
-# Enable health check for the backend service, it supports 'tcp' and 'http' now.
+# Enable health check for the backend service, it supports 'tcp', 'http' and 'https' now.
 # frpc will connect local service's port to detect it's healthy status
 healthCheck.type = "tcp"
 # Health check connection timeout
@@ -293,6 +293,20 @@ type = "https"
 # enabled = false
 localIP = "127.0.0.1"
 localPort = 8000
+# https health check sends a GET request over TLS to the local https service
+healthCheck.type = "https"
+healthCheck.path = "/status"
+healthCheck.intervalSeconds = 10
+healthCheck.maxFailed = 3
+healthCheck.timeoutSeconds = 3
+# SNI and the server name used to verify the backend certificate.
+# Defaults to the host part of the local service address when empty.
+healthCheck.tlsServerName = "health.example.com"
+# CA certificate used to verify the backend certificate.
+# When empty and tlsSkipCertVerify is false, the system CA pool is used.
+healthCheck.tlsCaFile = "/etc/frp/ca.pem"
+# Set to true to skip backend certificate verification.
+healthCheck.tlsSkipCertVerify = false
 subdomain = "web02"
 customDomains = ["web02.yourdomain.com"]
 # if not empty, frpc will use proxy protocol to transfer connection info to your local service

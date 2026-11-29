@@ -15,12 +15,83 @@
 package validation
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
+
+func TestValidateProxyBaseHealthCheck(t *testing.T) {
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caFile, []byte("ca"), 0o600))
+
+	tests := []struct {
+		name    string
+		health  v1.HealthCheckConfig
+		wantErr string
+	}{
+		{
+			name:   "tcp without path",
+			health: v1.HealthCheckConfig{Type: "tcp"},
+		},
+		{
+			name:    "http requires path",
+			health:  v1.HealthCheckConfig{Type: "http"},
+			wantErr: "health check path should not be empty",
+		},
+		{
+			name:   "http with path",
+			health: v1.HealthCheckConfig{Type: "http", Path: "/health"},
+		},
+		{
+			name:    "https requires path",
+			health:  v1.HealthCheckConfig{Type: "https"},
+			wantErr: "health check path should not be empty",
+		},
+		{
+			name:   "https with path",
+			health: v1.HealthCheckConfig{Type: "https", Path: "/health"},
+		},
+		{
+			name:   "https with readable CA file",
+			health: v1.HealthCheckConfig{Type: "https", Path: "/health", TLSCaFile: caFile},
+		},
+		{
+			name:    "https with missing CA file",
+			health:  v1.HealthCheckConfig{Type: "https", Path: "/health", TLSCaFile: filepath.Join(t.TempDir(), "missing.pem")},
+			wantErr: "health check tlsCaFile is invalid",
+		},
+		{
+			name:    "unsupported type",
+			health:  v1.HealthCheckConfig{Type: "grpc"},
+			wantErr: "not support health check type: grpc",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &v1.ProxyBaseConfig{
+				Name: "test",
+				Transport: v1.ProxyTransport{
+					BandwidthLimitMode: "client",
+				},
+				ProxyBackend: v1.ProxyBackend{
+					LocalPort: 8080,
+				},
+				HealthCheck: tt.health,
+			}
+			err := validateProxyBaseConfigForClient(cfg)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
 
 func TestValidateDomainConfigForServerRejectsSubdomainHostCaseInsensitively(t *testing.T) {
 	tests := []struct {

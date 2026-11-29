@@ -16,6 +16,8 @@ package health
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +27,7 @@ import (
 	"time"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/fatedier/frp/pkg/transport"
 	"github.com/fatedier/frp/pkg/util/xlog"
 )
 
@@ -47,6 +50,8 @@ type Monitor struct {
 	// For http
 	url            string
 	header         http.Header
+	httpClient     *http.Client
+	tlsConfigErr   error
 	failedTimes    uint64
 	statusOK       bool
 	statusNormalFn func()
@@ -74,8 +79,14 @@ func NewMonitor(ctx context.Context, cfg v1.HealthCheckConfig, addr string,
 	newctx, cancel := context.WithCancel(ctx)
 
 	var url string
-	if cfg.Type == "http" && cfg.Path != "" {
-		s := "http://" + addr
+	var httpClient *http.Client
+	var tlsConfigErr error
+	if (cfg.Type == "http" || cfg.Type == "https") && cfg.Path != "" {
+		scheme := "http"
+		if cfg.Type == "https" {
+			scheme = "https"
+		}
+		s := scheme + "://" + addr
 		if !strings.HasPrefix(cfg.Path, "/") {
 			s += "/"
 		}
@@ -84,6 +95,26 @@ func NewMonitor(ctx context.Context, cfg v1.HealthCheckConfig, addr string,
 	header := make(http.Header)
 	for _, h := range cfg.HTTPHeaders {
 		header.Set(h.Name, h.Value)
+	}
+	if cfg.Type == "https" {
+		tlsConfig, err := transport.NewClientTLSConfigWithSystemCA(
+			"", "", cfg.TLSCaFile, cfg.TLSServerName, cfg.TLSCaFile == "" && !cfg.TLSSkipCertVerify,
+		)
+		if err != nil {
+			xl := xlog.FromContextSafe(ctx)
+			xl.Errorf("failed to build TLS config for https health check: %v", err)
+			tlsConfigErr = err
+		} else {
+			if cfg.TLSSkipCertVerify {
+				tlsConfig.InsecureSkipVerify = true
+			}
+			if cfg.TLSServerName != "" {
+				tlsConfig.ServerName = cfg.TLSServerName
+			}
+			httpClient = &http.Client{
+				Transport: &http.Transport{TLSClientConfig: tlsConfig},
+			}
+		}
 	}
 
 	return &Monitor{
@@ -94,6 +125,8 @@ func NewMonitor(ctx context.Context, cfg v1.HealthCheckConfig, addr string,
 		addr:           addr,
 		url:            url,
 		header:         header,
+		httpClient:     httpClient,
+		tlsConfigErr:   tlsConfigErr,
 		statusOK:       false,
 		statusNormalFn: statusNormalFn,
 		statusFailedFn: statusFailedFn,
@@ -179,7 +212,7 @@ func (monitor *Monitor) doCheck(ctx context.Context) error {
 	switch monitor.checkType {
 	case "tcp":
 		return monitor.doTCPCheck(ctx)
-	case "http":
+	case "http", "https":
 		return monitor.doHTTPCheck(ctx)
 	default:
 		return ErrHealthCheckType
@@ -202,14 +235,27 @@ func (monitor *Monitor) doTCPCheck(ctx context.Context) error {
 }
 
 func (monitor *Monitor) doHTTPCheck(ctx context.Context) error {
+	if monitor.checkType == "https" && monitor.tlsConfigErr != nil {
+		return fmt.Errorf("https health check is misconfigured: %w", monitor.tlsConfigErr)
+	}
+	if monitor.url == "" {
+		return fmt.Errorf("%s health check is misconfigured: path should not be empty", monitor.checkType)
+	}
 	req, err := http.NewRequestWithContext(ctx, "GET", monitor.url, nil)
 	if err != nil {
 		return err
 	}
 	req.Header = monitor.header
 	req.Host = monitor.header.Get("Host")
-	resp, err := http.DefaultClient.Do(req)
+	client := http.DefaultClient
+	if monitor.httpClient != nil {
+		client = monitor.httpClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
+		if monitor.checkType == "https" {
+			return wrapTLSHealthCheckError(err)
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -219,4 +265,39 @@ func (monitor *Monitor) doHTTPCheck(ctx context.Context) error {
 		return fmt.Errorf("do http health check, StatusCode is [%d] not 2xx", resp.StatusCode)
 	}
 	return nil
+}
+
+// wrapTLSHealthCheckError distinguishes a TLS handshake or certificate
+// verification problem (usually caused by an invalid TLS configuration or an
+// untrusted backend certificate) from an ordinary probe failure such as a
+// connection refused or a timeout. A failing check still drives the normal
+// failure-count and recovery logic, so the proxy is added back automatically
+// once the backend becomes healthy again.
+func wrapTLSHealthCheckError(err error) error {
+	var unknownAuthority x509.UnknownAuthorityError
+	if errors.As(err, &unknownAuthority) {
+		return fmt.Errorf("https health check failed to verify server certificate: %w", err)
+	}
+	var certInvalid x509.CertificateInvalidError
+	if errors.As(err, &certInvalid) {
+		return fmt.Errorf("https health check rejected server certificate: %w", err)
+	}
+	var hostnameError x509.HostnameError
+	if errors.As(err, &hostnameError) {
+		return fmt.Errorf("https health check server name does not match certificate: %w", err)
+	}
+	var tlsVerification tls.RecordHeaderError
+	if errors.As(err, &tlsVerification) {
+		return fmt.Errorf("https health check TLS handshake failed, the backend may not serve TLS: %w", err)
+	}
+	// net/http reports a backend that answers in plaintext with this string
+	// error instead of a crypto/tls typed error.
+	if strings.Contains(err.Error(), "server gave HTTP response to HTTPS client") {
+		return fmt.Errorf("https health check TLS handshake failed, the backend may not serve TLS: %w", err)
+	}
+	var alert *tls.CertificateVerificationError
+	if errors.As(err, &alert) {
+		return fmt.Errorf("https health check failed to verify server certificate: %w", err)
+	}
+	return err
 }
